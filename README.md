@@ -1,0 +1,43 @@
+# acture-assistant
+
+A bring-your-own-key assistant runtime for an [acture](https://github.com/thorwhalen/acture) command registry. It runs model turns in the browser, lets the model call your registry's commands, and makes `destructive` or `external` commands wait for the person's approval.
+
+```ts
+import { AssistantSession, createApprovalStore, installGate } from 'acture-assistant';
+
+const approvals = createApprovalStore();
+installGate(registry, { risk, approvals });      // risk: Map<commandId, 'read'|'write'|'destructive'|'external'>
+
+const session = new AssistantSession({
+  registry,
+  approvals,
+  getKey: async (provider) => myKeyStore.get(provider),   // the key seam; byok's store fits here
+  systemPrompt: () => 'You help the user manage their apps.',
+});
+await session.send('create demo and deploy it', { provider: 'anthropic', model: 'claude-sonnet-5-5' });
+session.pendingApprovals;                         // the gated calls the model proposed
+await session.approve(session.pendingApprovals[0].id);  // the UI mints a one-use, params-bound token
+```
+
+The session is an `EventTarget` (`change` events), React-free, and knows no app.
+
+## Seams (one option each, each with a working default)
+
+| Option | Default |
+|---|---|
+| `registry` | required: the acture registry the model's tools come from |
+| `approvals` | required: `createApprovalStore()` (one-use tokens bound to `{command, params}`) |
+| `getKey(provider)` | required: where the user's key lives (any store; [byok](https://github.com/addaix/byok) is the intended one) |
+| `systemPrompt()` | required |
+| `makeBackend(settings, key, buildTools)` | the Vercel AI SDK in the browser (`createVercelChatBackend`); a metered server proxy or a test script implements `ChatBackend` |
+| `summarize(value)` | none: one line appended to "Done: …" after an approved command |
+
+Providers (Anthropic, OpenAI, Google) are optional peer dependencies, loaded lazily; install the `@ai-sdk/*` packages you use.
+
+## Why a package of its own
+
+acture ships the registry and `toAITools` but deliberately no turn loop, so the runtime has no home in it. byok owns keys, settings and the model call, not a tool-calling turn over a registry. This package is the part in between, and takes keys from either.
+
+## Develop
+
+`npm run ci-local` runs typecheck, tests and the build.
