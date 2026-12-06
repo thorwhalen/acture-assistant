@@ -7,7 +7,8 @@ export type ProviderId = 'anthropic' | 'openai' | 'google';
 
 /** The assistant's user-facing settings (keys are kept apart, in the key store). */
 export interface AssistantSettings {
-  provider: ProviderId;
+  /** A built-in provider, or any string for a backend that brings its own (`needsKey: false`). */
+  provider: ProviderId | (string & {});
   model: string;
 }
 

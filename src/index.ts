@@ -11,5 +11,7 @@ export * from './gate';
 export * from './session';
 export { createVercelChatBackend, DFLT_MAX_STEPS } from './backend';
 export type { ChatBackend, AssistantTurnInput, AssistantTurnCallbacks, ToolBuilder } from './backend';
+export { createScriptedBackend } from './scripted';
+export type { Script, ScriptStep } from './scripted';
 export { PROVIDERS, recommendedModel } from './providers';
 export type { ModelChoice, ProviderSpec } from './providers';

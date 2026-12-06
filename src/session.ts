@@ -11,7 +11,8 @@ import type { AnyCommandRecord, Registry } from 'acture';
 import { toAITools, toToolNameMap } from 'acture-ai-vercel';
 import { ASSISTANT_CHANNEL, CONFIRMATION_REQUIRED, type ApprovalStore } from './gate';
 import { createVercelChatBackend, type ChatBackend } from './backend';
-import type { AssistantSettings, ChatMessage, PendingApproval, ToolTrace } from './types';
+import { PROVIDERS } from './providers';
+import type { AssistantSettings, ChatMessage, ProviderId, PendingApproval, ToolTrace } from './types';
 
 const uid = (prefix: string) => `${prefix}_${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`;
 
@@ -23,19 +24,28 @@ function describeOk(cmdId: string, value: unknown): string {
   return name ? `${cmdId} (${name})` : cmdId;
 }
 
+const isProviderId = (p: string): p is ProviderId => Object.hasOwn(PROVIDERS, p);
+
 const isEmptyAssistantTurn = (m: ChatMessage) => m.role === 'assistant' && !m.text.trim() && !(m.traces?.length ?? 0);
 
-export interface AssistantSessionOptions {
+/**
+ * The key seam. By default a turn needs the user's key (`getKey`). A backend that has none
+ * (a local agent CLI on a subscription, a scripted replay) declares `needsKey: false`, and
+ * then `getKey` is optional and `settings.provider` may be any string.
+ */
+export type AssistantKeyOptions =
+  | { needsKey?: true; /** The user's key for a provider (the BYO-key seam). */ getKey: (provider: AssistantSettings['provider']) => Promise<string | null> }
+  | { needsKey: false; getKey?: (provider: AssistantSettings['provider']) => Promise<string | null> };
+
+export type AssistantSessionOptions = AssistantKeyOptions & {
   registry: Registry;
   approvals: ApprovalStore;
-  /** The user's key for a provider (the BYO-key seam). */
-  getKey: (provider: AssistantSettings['provider']) => Promise<string | null>;
   systemPrompt: () => string;
   /** One line appended to "Done: <title>." after an approved command ran; default: none. */
   summarize?: (value: unknown) => string;
   /** Builds the backend for a turn; the default is the in-browser Vercel AI SDK. */
   makeBackend?: (settings: AssistantSettings, apiKey: string, tools: AssistantSession['buildTools']) => ChatBackend;
-}
+};
 
 export class AssistantSession extends EventTarget {
   private _messages: ChatMessage[] = [];
@@ -83,8 +93,9 @@ export class AssistantSession extends EventTarget {
   async send(text: string, settings: AssistantSettings): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed || this._busy) return;
-    const apiKey = await this.opts.getKey(settings.provider);
-    if (!apiKey) {
+    const needsKey = this.opts.needsKey !== false;
+    const apiKey = (await this.opts.getKey?.(settings.provider)) ?? '';
+    if (needsKey && !apiKey) {
       this._error = `No API key set for ${settings.provider}. Add one in the assistant settings.`;
       this.emit();
       return;
@@ -101,7 +112,10 @@ export class AssistantSession extends EventTarget {
     this.abort = new AbortController();
     const makeBackend =
       this.opts.makeBackend ??
-      ((s, key, buildTools) => createVercelChatBackend({ provider: s.provider, model: s.model, apiKey: key, buildTools }));
+      ((s, key, buildTools) => {
+        if (!isProviderId(s.provider)) throw new Error(`Unknown provider '${s.provider}': pass makeBackend for a backend that is not one of ${Object.keys(PROVIDERS).join(', ')}.`);
+        return createVercelChatBackend({ provider: s.provider, model: s.model, apiKey: key, buildTools });
+      });
     try {
       await makeBackend(settings, apiKey, this.buildTools).runTurn(
         { system: this.opts.systemPrompt(), messages: modelMessages, signal: this.abort.signal },
