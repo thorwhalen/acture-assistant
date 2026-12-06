@@ -27,7 +27,7 @@ The session is an `EventTarget` (`change` events), React-free, and knows no app.
 |---|---|
 | `registry` | required: the acture registry the model's tools come from |
 | `approvals` | required: `createApprovalStore()` (one-use tokens bound to `{command, params}`) |
-| `getKey(provider)` | required unless `needsKey: false` (a backend with no key: a local agent CLI, a scripted replay; `settings.provider` may then be any string): where the user's key lives (any store; [byok](https://github.com/addaix/byok) is the intended one) |
+| `getKey(provider)` | required unless `needsKey: false` (a backend with no key: a local agent CLI, a scripted replay; `makeBackend` is then required and `new AssistantSession<string>` lets `settings.provider` be any string): where the user's key lives (any store; [byok](https://github.com/addaix/byok) is the intended one) |
 | `systemPrompt()` | required |
 | `makeBackend(settings, key, buildTools)` | the Vercel AI SDK in the browser (`createVercelChatBackend`); a metered server proxy implements `ChatBackend`; `createScriptedBackend(registry, script)` replays a script of command calls and text for tests, with no model and no key |
 | `summarize(value)` | none: one line appended to "Done: …" after an approved command |

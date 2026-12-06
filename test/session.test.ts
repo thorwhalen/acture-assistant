@@ -107,7 +107,7 @@ describe('a backend without a key', () => {
     const { registry, risk, calls } = makeRegistry();
     const approvals = createApprovalStore();
     if (gated) installGate(registry, { risk, approvals });
-    const session = new AssistantSession({
+    const session = new AssistantSession<string>({
       registry,
       approvals,
       needsKey: false,
@@ -131,7 +131,7 @@ describe('a backend without a key', () => {
   it('reports an unknown command as a failed trace, and passes the turn number to a script function', async () => {
     const { session } = keyless((turn) => (turn === 0 ? [{ call: 'nope.cmd' }] : [{ text: `turn ${turn}` }]));
     await session.send('one', settings);
-    expect(session.messages.at(-1)?.traces?.[0]).toMatchObject({ command: 'nope_cmd', ok: false, detail: "no command 'nope.cmd'" });
+    expect(session.messages.at(-1)?.traces?.[0]).toMatchObject({ command: 'nope.cmd', ok: false, detail: "no command 'nope.cmd'" });
     await session.send('two', settings);
     expect(session.messages.at(-1)?.text).toBe('turn 1');
   });
@@ -145,10 +145,35 @@ describe('a backend without a key', () => {
     expect(calls.map((c) => c[0])).toEqual(['app.deploy']);
   });
 
-  it('still demands a key by default, and a clear error for an unknown provider without makeBackend', async () => {
+  it('says so for a provider that is not built in when there is no makeBackend', async () => {
     const { registry } = makeRegistry();
-    const session = new AssistantSession({ registry, approvals: createApprovalStore(), needsKey: false, systemPrompt: () => '' });
+    // The type system requires makeBackend with needsKey: false; a JS caller could still omit it.
+    const session = new AssistantSession<string>({ registry, approvals: createApprovalStore(), getKey: async () => null, systemPrompt: () => '' });
     await session.send('hi', settings);
     expect(session.error).toMatch(/Unknown provider 'local-cli'/);
+  });
+
+  it('stops playing a script when the turn is aborted', async () => {
+    const { registry, calls } = makeRegistry();
+    const approvals = createApprovalStore();
+    let session!: AssistantSession<string>;
+    registry.register(
+      defineCommand({ id: 'app.stop', title: 'stop', params: z.object({}), async execute() { session.stop(); return ok({}); } }) as never,
+    );
+    session = new AssistantSession<string>({
+      registry,
+      approvals,
+      needsKey: false,
+      systemPrompt: () => '',
+      makeBackend: createScriptedBackend(registry, [{ call: 'app.stop' }, { call: 'app.create', input: { name: 'late' } }]),
+    });
+    await session.send('go', settings);
+    expect(calls).toEqual([]);
+  });
+
+  it('keeps an existing keyed session typed as before', () => {
+    const { registry } = makeRegistry();
+    const getKey = async (_p: 'anthropic' | 'openai' | 'google') => 'k';
+    new AssistantSession({ registry, approvals: createApprovalStore(), getKey, systemPrompt: () => '' });
   });
 });

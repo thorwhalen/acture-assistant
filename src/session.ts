@@ -28,33 +28,36 @@ const isProviderId = (p: string): p is ProviderId => Object.hasOwn(PROVIDERS, p)
 
 const isEmptyAssistantTurn = (m: ChatMessage) => m.role === 'assistant' && !m.text.trim() && !(m.traces?.length ?? 0);
 
-/**
- * The key seam. By default a turn needs the user's key (`getKey`). A backend that has none
- * (a local agent CLI on a subscription, a scripted replay) declares `needsKey: false`, and
- * then `getKey` is optional and `settings.provider` may be any string.
- */
-export type AssistantKeyOptions =
-  | { needsKey?: true; /** The user's key for a provider (the BYO-key seam). */ getKey: (provider: AssistantSettings['provider']) => Promise<string | null> }
-  | { needsKey: false; getKey?: (provider: AssistantSettings['provider']) => Promise<string | null> };
-
-export type AssistantSessionOptions = AssistantKeyOptions & {
+export interface AssistantSessionBaseOptions<P extends string = ProviderId> {
   registry: Registry;
   approvals: ApprovalStore;
   systemPrompt: () => string;
   /** One line appended to "Done: <title>." after an approved command ran; default: none. */
   summarize?: (value: unknown) => string;
   /** Builds the backend for a turn; the default is the in-browser Vercel AI SDK. */
-  makeBackend?: (settings: AssistantSettings, apiKey: string, tools: AssistantSession['buildTools']) => ChatBackend;
-};
+  makeBackend?: (settings: AssistantSettings<P>, apiKey: string, tools: AssistantSession<P>['buildTools']) => ChatBackend;
+}
 
-export class AssistantSession extends EventTarget {
+/**
+ * The key seam. By default a turn needs the user's key (`getKey`). A backend that has none
+ * (a local agent CLI on a subscription, a scripted replay) declares `needsKey: false`: then
+ * `getKey` is optional, `makeBackend` is required (the built-in one needs a key) and the
+ * session's provider type `P` may be any string (`new AssistantSession<string>(...)`).
+ */
+export type AssistantKeyOptions<P extends string = ProviderId> =
+  | { needsKey?: true; /** The user's key for a provider (the BYO-key seam). */ getKey: (provider: P) => Promise<string | null> }
+  | { needsKey: false; getKey?: (provider: P) => Promise<string | null>; makeBackend: NonNullable<AssistantSessionBaseOptions<P>['makeBackend']> };
+
+export type AssistantSessionOptions<P extends string = ProviderId> = AssistantSessionBaseOptions<P> & AssistantKeyOptions<P>;
+
+export class AssistantSession<P extends string = ProviderId> extends EventTarget {
   private _messages: ChatMessage[] = [];
   private _pending: PendingApproval[] = [];
   private _busy = false;
   private _error: string | null = null;
   private abort: AbortController | null = null;
 
-  constructor(private opts: AssistantSessionOptions) {
+  constructor(private opts: AssistantSessionOptions<P>) {
     super();
   }
 
@@ -90,10 +93,15 @@ export class AssistantSession extends EventTarget {
     this.emit();
   }
 
-  async send(text: string, settings: AssistantSettings): Promise<void> {
+  async send(text: string, settings: AssistantSettings<P>): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed || this._busy) return;
     const needsKey = this.opts.needsKey !== false;
+    if (!this.opts.makeBackend && !isProviderId(settings.provider)) {
+      this._error = `Unknown provider '${settings.provider}': pass makeBackend for a backend that is not one of ${Object.keys(PROVIDERS).join(', ')}.`;
+      this.emit();
+      return;
+    }
     const apiKey = (await this.opts.getKey?.(settings.provider)) ?? '';
     if (needsKey && !apiKey) {
       this._error = `No API key set for ${settings.provider}. Add one in the assistant settings.`;
@@ -113,8 +121,7 @@ export class AssistantSession extends EventTarget {
     const makeBackend =
       this.opts.makeBackend ??
       ((s, key, buildTools) => {
-        if (!isProviderId(s.provider)) throw new Error(`Unknown provider '${s.provider}': pass makeBackend for a backend that is not one of ${Object.keys(PROVIDERS).join(', ')}.`);
-        return createVercelChatBackend({ provider: s.provider, model: s.model, apiKey: key, buildTools });
+        return createVercelChatBackend({ provider: s.provider as ProviderId, model: s.model, apiKey: key, buildTools });
       });
     try {
       await makeBackend(settings, apiKey, this.buildTools).runTurn(

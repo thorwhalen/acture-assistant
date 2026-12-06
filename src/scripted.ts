@@ -2,9 +2,12 @@
  * A backend that plays a script instead of calling a model: no key, no provider, no spend.
  * It serves tests of an assistant UI and evaluation baselines ("what does the transcript
  * look like when the model does exactly this?"). Calls go through the registry on the
- * assistant channel, so the confirmation gate behaves as it does for a real model.
+ * assistant channel, so the confirmation gate behaves as it does for a real model. Differences
+ * from a model: arguments are not validated before dispatch (a bad input comes back as a failed
+ * result through `onDispatch`, not `onToolError`), and the turn counter belongs to the returned
+ * factory, so use one factory per session and note that `session.clear()` does not reset it.
  */
-import { commandIdToToolName, type Registry } from 'acture';
+import type { Registry } from 'acture';
 import { ASSISTANT_CHANNEL } from './gate';
 import type { ChatBackend } from './backend';
 
@@ -32,10 +35,10 @@ export function createScriptedBackend(registry: Registry, script: Script): () =>
         }
         const command = registry.get(step.call);
         if (!command) {
-          callbacks.onToolError(commandIdToToolName(step.call), new Error(`no command '${step.call}'`));
+          callbacks.onToolError(step.call, new Error(`no command '${step.call}'`));
           continue;
         }
-        callbacks.onDispatch(command, await registry.dispatch(step.call, step.input ?? {}, { channel: ASSISTANT_CHANNEL } as never));
+        callbacks.onDispatch(command, await registry.dispatch(step.call, step.input ?? {}, { channel: ASSISTANT_CHANNEL }));
       }
     },
   });
