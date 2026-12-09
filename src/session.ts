@@ -65,6 +65,8 @@ export class AssistantSession<P extends string = ProviderId> extends EventTarget
   private abort: AbortController | null = null;
   /** What the model is sent as the conversation so far (the transcript above is what is shown). */
   private history: ModelMessage[] = [];
+  /** Counts `clear()`s: what was started before one must leave nothing behind after it. */
+  private epoch = 0;
   /** Approvals and denials made while their turn was still running. */
   private unsettled: Array<{ key: string; outcome: unknown; note: string }> = [];
   private questions: Array<PendingQuestion & { reply: (r: Awaited<ReturnType<AskUser>>) => void }> = [];
@@ -116,6 +118,7 @@ export class AssistantSession<P extends string = ProviderId> extends EventTarget
 
   clear(): void {
     this.stop();
+    this.epoch += 1;
     this.history = [];
     this.unsettled = [];
     this._messages = [];
@@ -145,7 +148,7 @@ export class AssistantSession<P extends string = ProviderId> extends EventTarget
     this._busy = true;
     this.emit();
 
-    const history = this.history;
+    const epoch = this.epoch;
     const asked: ModelMessage = { role: 'user', content: trimmed };
     let responseMessages: ModelMessage[] | undefined;
     this.abort = new AbortController();
@@ -156,7 +159,7 @@ export class AssistantSession<P extends string = ProviderId> extends EventTarget
       });
     try {
       const done = await makeBackend(settings, apiKey, this.buildTools).runTurn(
-        { system: this.opts.systemPrompt(), messages: [...history, asked], signal: this.abort.signal },
+        { system: this.opts.systemPrompt(), messages: [...this.history, asked], signal: this.abort.signal },
         {
           onTextDelta: (delta) => {
             assistantMsg.text += delta;
@@ -180,12 +183,12 @@ export class AssistantSession<P extends string = ProviderId> extends EventTarget
     } catch (e) {
       this._error = e instanceof Error ? e.message : String(e);
     } finally {
+      const stopped = this.abort?.signal.aborted === true;
       assistantMsg.pending = false;
       this._busy = false;
       this.abort = null;
       this.endQuestions();
-      // `history` is replaced by `clear()`: a turn that was cleared away leaves nothing behind.
-      if (this.history === history) this.remember(asked, responseMessages, assistantMsg.text);
+      if (this.epoch === epoch) this.remember(asked, responseMessages, assistantMsg, stopped);
       if (isEmptyAssistantTurn(assistantMsg)) {
         this._messages = this._messages.filter((m) => m.id !== assistantMsg.id);
         this.emit();
@@ -195,8 +198,11 @@ export class AssistantSession<P extends string = ProviderId> extends EventTarget
     }
   }
 
-  private remember(asked: ModelMessage, response: ModelMessage[] | undefined, text: string): void {
-    const turn: ModelMessage[] = response?.length ? stripPictures(response) : text.trim() ? [{ role: 'assistant', content: text }] : [];
+  private remember(asked: ModelMessage, response: ModelMessage[] | undefined, reply: ChatMessage, stopped: boolean): void {
+    const turn: ModelMessage[] = response?.length ? stripPictures(response) : reply.text.trim() ? [{ role: 'assistant', content: reply.text }] : [];
+    // Stop can land while a command runs: its step never finishes, but the command did.
+    const ran = stopped ? (reply.traces ?? []).filter((t) => t.ok).map((t) => t.command) : [];
+    if (ran.length) turn.push({ role: 'assistant', content: `(Stopped by the user. Commands that had run: ${ran.join(', ')}.)` });
     this.history = [...this.history, asked, ...turn];
     for (const s of this.unsettled.splice(0)) this.settle(s);
   }
@@ -208,7 +214,6 @@ export class AssistantSession<P extends string = ProviderId> extends EventTarget
       return;
     }
     const { messages, found } = settleProposal(this.history, settled.key, settled.outcome);
-    // A new array either way, but `send` compares identity only across its own turn, and none runs.
     this.history = found ? messages : [...messages, { role: 'assistant', content: settled.note }];
   }
 
@@ -244,8 +249,8 @@ export class AssistantSession<P extends string = ProviderId> extends EventTarget
     if (!r.ok && r.error?.code === CONFIRMATION_REQUIRED) {
       const details = (r.error.details ?? {}) as { command?: string; params?: unknown };
       const command = details.command ?? cmd.id;
-      const key = JSON.stringify([command, details.params ?? null]);
-      if (!this._pending.some((p) => JSON.stringify([p.command, p.params ?? null]) === key)) {
+      const key = proposalKey(command, details.params);
+      if (!this._pending.some((p) => proposalKey(p.command, p.params) === key)) {
         this._pending = [...this._pending, { id: uid('p'), command, params: details.params, title: cmd.title ?? command }];
       }
     }
@@ -272,6 +277,7 @@ export class AssistantSession<P extends string = ProviderId> extends EventTarget
     if (!p) return undefined;
     this._pending = this._pending.filter((x) => x.id !== id);
     this.emit();
+    const epoch = this.epoch;
     const token = this.opts.approvals.approve({ command: p.command, params: p.params });
     const result = (await this.opts.registry.dispatch(p.command, p.params, {
       channel: ASSISTANT_CHANNEL,
@@ -280,6 +286,7 @@ export class AssistantSession<P extends string = ProviderId> extends EventTarget
     const text = result.ok
       ? `Done: ${p.title}.${this.opts.summarize?.(result.value) ?? ''}`
       : `Couldn't complete "${p.title}": ${result.error?.message ?? 'failed'}`;
+    if (this.epoch !== epoch) return result; // cleared while it ran
     this._messages = [...this._messages, { id: uid('a'), role: 'assistant', text }];
     this.settle({ key: proposalKey(p.command, p.params), outcome: { ...result, approvedByUser: true }, note: text });
     this.emit();

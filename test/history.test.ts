@@ -6,12 +6,14 @@ import {
   AssistantSession,
   createApprovalStore,
   installGate,
+  proposalKey,
   stripPictures,
   type AssistantTurnCallbacks,
   type AssistantTurnInput,
   type ChatBackend,
   type Risk,
 } from '../src';
+import { settleProposal } from '../src/history';
 
 type Tools = ReturnType<AssistantSession<string>['buildTools']>;
 type Turn = (call: (name: string, args: unknown) => Promise<unknown>, input: AssistantTurnInput, cb: AssistantTurnCallbacks) => Promise<void>;
@@ -95,10 +97,60 @@ describe('history across turns', () => {
   });
 
   it('keeps the text when a backend returns no messages, and notes an approval as a line', async () => {
-    const t = setup([]);
-    await t.session.send('hello', settings);
-    await t.session.send('more', settings);
-    expect(t.sent[1]).toEqual([{ role: 'user', content: 'hello' }, { role: 'user', content: 'more' }]);
+    const registry = createRegistry() as Registry;
+    registry.register(defineCommand({ id: 'app.deploy', title: 'Deploy', params: z.object({}), execute: async () => ok(1) }) as never);
+    const approvals = createApprovalStore();
+    installGate(registry, { risk: new Map(), approvals });
+    const sent: ModelMessage[][] = [];
+    const session = new AssistantSession<string>({
+      registry,
+      approvals,
+      needsKey: false,
+      systemPrompt: () => '',
+      makeBackend: () => ({
+        async runTurn(input, cb) {
+          sent.push(input.messages);
+          if (sent.length > 1) return;
+          cb.onDispatch(registry.get('app.deploy')!, await registry.dispatch('app.deploy', {}, { channel: 'assistant' } as never));
+          cb.onTextDelta('hi');
+        },
+      }),
+    });
+    await session.send('hello', settings);
+    await session.approve(session.pendingApprovals[0]!.id);
+    await session.send('more', settings);
+    expect(sent[1]!.map((m) => m.content)).toEqual(['hello', 'hi', 'Done: Deploy.', 'more']);
+  });
+
+  it('answers a call made twice once, whatever the key order, and keeps its pictures out', async () => {
+    const t = setup([
+      async (call) => {
+        await call('app_deploy', { name: 'a' });
+        await call('app_deploy', { name: 'a' });
+      },
+    ]);
+    await t.session.send('ship', settings);
+    expect(t.session.pendingApprovals).toHaveLength(1);
+    await t.session.approve(t.session.pendingApprovals[0]!.id);
+    await t.session.send('next', settings);
+    expect(t.outputs(t.sent[1]!)).toMatchObject([{ approvedByUser: true }, { error: { code: 'duplicate_call' } }]);
+
+    const gated = { ok: false, error: { code: 'confirmation_required', details: { command: 'c', params: { b: 2, a: 1 } } } };
+    const messages = [{ role: 'tool', content: [{ type: 'tool-result', toolCallId: '1', toolName: 'c', output: { type: 'json', value: gated } }] }] as unknown as ModelMessage[];
+    const settled = settleProposal(messages, proposalKey('c', { a: 1, b: 2 }), { ok: true, value: { media: [{ data: 'AAA' }] } });
+    expect(settled.found).toBe(true);
+    expect(JSON.stringify(settled.messages)).not.toContain('AAA');
+  });
+
+  it('leaves nothing behind when cleared while an approved command runs', async () => {
+    const t = setup([(call) => call('app_deploy', { name: 'a' }).then(() => {})]);
+    await t.session.send('ship', settings);
+    const approving = t.session.approve(t.session.pendingApprovals[0]!.id);
+    t.session.clear();
+    await approving;
+    expect(t.session.messages).toEqual([]);
+    await t.session.send('fresh', settings);
+    expect(t.sent[1]).toEqual([{ role: 'user', content: 'fresh' }]);
   });
 
   it('replaces pictures with a line, in content parts and in a command’s media', () => {

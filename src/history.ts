@@ -41,10 +41,16 @@ export function stripPictures(messages: readonly ModelMessage[]): ModelMessage[]
   return mapToolResults(messages, (p) => ({ ...p, output: withoutPictures(p.output as Part) }));
 }
 
+const DUPLICATE = {
+  ok: false,
+  error: { code: 'duplicate_call', message: 'The same call as an earlier one; the user was asked once.' },
+};
+
 /**
  * Put `outcome` where the gate answered `confirmation_required` for this proposal (a
- * {@link proposalKey}), so the model sees what became of the call it made. `found` is false
- * when no such result is in the history (a backend that returns no response messages).
+ * {@link proposalKey}), so the model sees what became of the call it made. A call made
+ * more than once gets the outcome once: it ran once. `found` is false when no such result
+ * is in the history (a backend that returns no response messages).
  */
 export function settleProposal(
   messages: readonly ModelMessage[],
@@ -57,8 +63,9 @@ export function settleProposal(
     const error = output?.value?.error;
     if (error?.code !== CONFIRMATION_REQUIRED || !error.details?.command) return p;
     if (proposalKey(error.details.command, error.details.params) !== key) return p;
+    const value = found ? DUPLICATE : outcome;
     found = true;
-    return { ...p, output: { type: 'json', value: outcome } };
+    return { ...p, output: withoutPictures({ type: 'json', value }) };
   });
   return { messages: next, found };
 }

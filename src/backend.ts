@@ -49,7 +49,9 @@ export function createVercelChatBackend(opts: {
   return {
     async runTurn(input, callbacks) {
       const model = await PROVIDERS[opts.provider].createModel(opts.apiKey, opts.model);
+      const finished: ModelMessage[] = [];
       const result = streamText({
+        onStepFinish: (step) => void finished.push(...step.response.messages),
         model,
         system: input.system,
         messages: input.messages,
@@ -62,11 +64,11 @@ export function createVercelChatBackend(opts: {
         else if (part.type === 'tool-error') callbacks.onToolError(part.toolName, part.error);
         else if (part.type === 'error') callbacks.onError(toError(part.error));
       }
-      // An aborted or failed turn has no messages to keep: the session falls back to its text.
+      // An aborted or failed turn rejects: the steps that did finish still happened.
       try {
         return { responseMessages: await result.responseMessages };
       } catch {
-        return {};
+        return { responseMessages: finished };
       }
     },
   };
