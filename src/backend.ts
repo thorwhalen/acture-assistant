@@ -22,8 +22,14 @@ export interface AssistantTurnCallbacks {
   onError(error: Error): void;
 }
 
+export interface AssistantTurnResult {
+  /** The messages the turn produced (text, tool calls, tool results), for the next turn's history. */
+  responseMessages?: ModelMessage[];
+}
+
 export interface ChatBackend {
-  runTurn(input: AssistantTurnInput, callbacks: AssistantTurnCallbacks): Promise<void>;
+  /** A backend that returns nothing keeps only the turn's text in the history. */
+  runTurn(input: AssistantTurnInput, callbacks: AssistantTurnCallbacks): Promise<AssistantTurnResult | void>;
 }
 
 /** Enough steps for "list, create, theme, build, plan" and a reply. */
@@ -55,6 +61,12 @@ export function createVercelChatBackend(opts: {
         if (part.type === 'text-delta') callbacks.onTextDelta(part.text);
         else if (part.type === 'tool-error') callbacks.onToolError(part.toolName, part.error);
         else if (part.type === 'error') callbacks.onError(toError(part.error));
+      }
+      // An aborted or failed turn has no messages to keep: the session falls back to its text.
+      try {
+        return { responseMessages: await result.responseMessages };
+      } catch {
+        return {};
       }
     },
   };
