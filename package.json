@@ -1,6 +1,6 @@
 {
   "name": "acture-assistant",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A bring-your-own-key in-app assistant runtime over an acture command registry: a session that runs model turns, and a confirmation gate that makes destructive or external commands wait for the person's approval.",
   "license": "Apache-2.0",
   "type": "module",
@@ -30,7 +30,8 @@
   "peerDependencies": {
     "acture": "^1.3.1",
     "acture-ai-vercel": "^2.0.0",
-    "ai": "^7.0.153"
+    "ai": "^7.0.153",
+    "zod": "^4.0.0"
   },
   "peerDependenciesMeta": {
     "@ai-sdk/anthropic": { "optional": true },

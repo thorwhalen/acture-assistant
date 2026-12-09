@@ -22,8 +22,14 @@ export interface AssistantTurnCallbacks {
   onError(error: Error): void;
 }
 
+export interface AssistantTurnResult {
+  /** The messages the turn produced (text, tool calls, tool results), for the next turn's history. */
+  responseMessages?: ModelMessage[];
+}
+
 export interface ChatBackend {
-  runTurn(input: AssistantTurnInput, callbacks: AssistantTurnCallbacks): Promise<void>;
+  /** A backend that returns nothing keeps only the turn's text in the history. */
+  runTurn(input: AssistantTurnInput, callbacks: AssistantTurnCallbacks): Promise<AssistantTurnResult | void>;
 }
 
 /** Enough steps for "list, create, theme, build, plan" and a reply. */
@@ -43,7 +49,9 @@ export function createVercelChatBackend(opts: {
   return {
     async runTurn(input, callbacks) {
       const model = await PROVIDERS[opts.provider].createModel(opts.apiKey, opts.model);
+      const finished: ModelMessage[] = [];
       const result = streamText({
+        onStepFinish: (step) => void finished.push(...step.response.messages),
         model,
         system: input.system,
         messages: input.messages,
@@ -55,6 +63,12 @@ export function createVercelChatBackend(opts: {
         if (part.type === 'text-delta') callbacks.onTextDelta(part.text);
         else if (part.type === 'tool-error') callbacks.onToolError(part.toolName, part.error);
         else if (part.type === 'error') callbacks.onError(toError(part.error));
+      }
+      // An aborted or failed turn rejects: the steps that did finish still happened.
+      try {
+        return { responseMessages: await result.responseMessages };
+      } catch {
+        return { responseMessages: finished };
       }
     },
   };
