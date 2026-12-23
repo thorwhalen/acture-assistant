@@ -6,7 +6,7 @@
 # publishing (OIDC); there is no NPM_TOKEN secret. On npmjs.com: package ->
 # Settings -> Trusted Publisher -> GitHub Actions, with this repo and THIS
 # file's name (npm-ci.yml), or run
-#   npm trust github byok --file npm-ci.yml --repo thorwhalen/byok --allow-publish -y
+#   npm trust github acture-assistant --file npm-ci.yml --repo thorwhalen/acture-assistant --allow-publish -y
 # The package must exist on npm first: publish the very first version locally.
 # To do locally what CI does: `npm run ci-local`.
 name: NPM CI
