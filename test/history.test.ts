@@ -200,3 +200,26 @@ describe('ask_user', () => {
     expect(t.outputs(t.sent[1]!)).toMatchObject([expected]);
   });
 });
+
+describe('the stopped-turn line', () => {
+  it('names the commands that ran, not the questions asked', async () => {
+    let session!: AssistantSession<string>;
+    const t = setup(
+      [
+        async (call) => {
+          await call('app_read', {});
+          const asked = call('ask_user', { question: 'Which?' });
+          session.answer(session.pendingQuestions[0]!.id, 'a');
+          await asked;
+          session.stop();
+        },
+      ],
+      { askUser: true },
+    );
+    session = t.session;
+    await session.send('go', settings);
+    await session.send('again', settings);
+    const line = t.sent.at(-1)!.map((m) => (typeof m.content === 'string' ? m.content : '')).find((c) => c.startsWith('(Stopped'));
+    expect(line).toBe('(Stopped by the user. Commands that had run: app.read.)');
+  });
+});

@@ -10,7 +10,7 @@ import type { ModelMessage } from 'ai';
 import type { AnyCommandRecord, Registry } from 'acture';
 import { toAITools, toToolNameMap } from 'acture-ai-vercel';
 import { ASSISTANT_CHANNEL, CONFIRMATION_REQUIRED, proposalKey, type ApprovalStore } from './gate';
-import { createAskRegistry, type AskUser, type PendingQuestion } from './ask';
+import { ASK_USER_ID, createAskRegistry, type AskUser, type PendingQuestion } from './ask';
 import { settleProposal, stripPictures } from './history';
 import { createVercelChatBackend, type ChatBackend } from './backend';
 import { PROVIDERS } from './providers';
@@ -201,7 +201,9 @@ export class AssistantSession<P extends string = ProviderId> extends EventTarget
   private remember(asked: ModelMessage, response: ModelMessage[] | undefined, reply: ChatMessage, stopped: boolean): void {
     const turn: ModelMessage[] = response?.length ? stripPictures(response) : reply.text.trim() ? [{ role: 'assistant', content: reply.text }] : [];
     // Stop can land while a command runs: its step never finishes, but the command did.
-    const ran = stopped ? (reply.traces ?? []).filter((t) => t.ok).map((t) => t.command) : [];
+    // A question is not a command of the app; an app command that took its name is.
+    const isQuestion = (command: string) => command === ASK_USER_ID && !this.opts.registry.has(command);
+    const ran = stopped ? (reply.traces ?? []).filter((t) => t.ok && !isQuestion(t.command)).map((t) => t.command) : [];
     if (ran.length) turn.push({ role: 'assistant', content: `(Stopped by the user. Commands that had run: ${ran.join(', ')}.)` });
     this.history = [...this.history, asked, ...turn];
     for (const s of this.unsettled.splice(0)) this.settle(s);
